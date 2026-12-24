@@ -37,6 +37,7 @@
   let bg = { cols: 0, rows: 0, w: 0, h: 0, skip: null };
   let mouseRadius = 180;
   let grain = null;
+  let portraitMatte = null;
   let startTime = performance.now();
   let debug = false;
   let lastFrame = -Infinity;
@@ -261,6 +262,26 @@
     }
 
     addFlyaways();
+
+    // A softly feathered midnight silhouette sits behind the characters only.
+    // This is an alpha-only mask, never the original photograph, so the portrait
+    // stays entirely ASCII while its highlights and dark facial features pop.
+    portraitMatte = document.createElement("canvas");
+    portraitMatte.width = cols * 3;
+    portraitMatte.height = rows * 3;
+    const mask = portraitMatte.getContext("2d");
+    mask.drawImage(image, 0, 0, portraitMatte.width, portraitMatte.height);
+    mask.globalCompositeOperation = "source-in";
+    mask.fillStyle = "#06152d";
+    mask.fillRect(0, 0, portraitMatte.width, portraitMatte.height);
+    mask.globalCompositeOperation = "destination-in";
+    const bottomFade = mask.createLinearGradient(0, 0, 0, portraitMatte.height);
+    bottomFade.addColorStop(0, "rgba(0,0,0,1)");
+    bottomFade.addColorStop(0.76, "rgba(0,0,0,1)");
+    bottomFade.addColorStop(1, "rgba(0,0,0,0)");
+    mask.fillStyle = bottomFade;
+    mask.fillRect(0, 0, portraitMatte.width, portraitMatte.height);
+    mask.globalCompositeOperation = "source-over";
     applyTheme();
     buildEyes();
   }
@@ -337,7 +358,7 @@
       // High contrast: shadows thin out, skin and highlights become bright solid glyphs.
       const n = clamp(((theme === "dark" ? lum : 1 - lum) - 0.04) / 0.92, 0, 1);
       // Dark hair still gets light strokes; edge characters get lighter so the outline dissolves.
-      const ink = (0.24 + 0.76 * Math.pow(n, 0.78)) * (0.50 + 0.50 * cell.fade);
+      const ink = (0.26 + 0.74 * Math.pow(n, 0.80)) * (0.50 + 0.50 * cell.fade);
       cell.ink = ink;
       cell.ch = cell.wisp || RAMP[clamp(Math.round(ink * (RAMP.length - 1)), 0, RAMP.length - 1)];
 
@@ -345,7 +366,7 @@
       const grey = (R + G + B) / 3, sat = 1.15;
       let r = grey + (R - grey) * sat, g = grey + (G - grey) * sat, b = grey + (B - grey) * sat;
       const m = Math.max(r, g, b, 1);
-      const value = theme === "dark" ? 157 + Math.pow(n, 0.75) * 98 : 110 - ink * 100;
+      const value = theme === "dark" ? 181 + Math.pow(n, 0.70) * 74 : 110 - ink * 100;
       // Lift dark tones gently without losing the original photo colors or facial detail.
       const lift = 0.08 + n * 0.10;
       r = clamp(((r / m) * (1 - lift) + lift) * value, 0, 255) | 0;
@@ -412,7 +433,7 @@
     ctx.beginPath(); ctx.rect(S.x, S.y, S.w, S.h); ctx.clip();
     const sky = ctx.createLinearGradient(0, 0, 0, H);
     sky.addColorStop(0, "#071832");
-    sky.addColorStop(0.55, "#18375f");
+    sky.addColorStop(0.55, "#112b50");
     sky.addColorStop(1, "#0a1c39");
     ctx.fillStyle = sky;
     ctx.fillRect(S.x, S.y, S.w, S.h);
@@ -440,6 +461,14 @@
     ctx.translate(fx + driftX, fy + driftY);
     ctx.scale(zoom, zoom);
     ctx.translate(-fx, -fy);
+
+    if (portraitMatte) {
+      ctx.save();
+      ctx.globalAlpha = 0.86 * smooth(0, 1.8, t);
+      ctx.filter = "blur(10px)";
+      ctx.drawImage(portraitMatte, offsetX, offsetY, cols * cellW, rows * cellH);
+      ctx.restore();
+    }
 
     // Screen → portrait space (so the cursor lines up even while zoomed).
     const toWorld = (sx, sy) => [(sx - fx - driftX) / zoom + fx, (sy - fy - driftY) / zoom + fy];
@@ -469,7 +498,7 @@
     for (let i = ripples.length - 1; i >= 0; i--) if (t - ripples[i].t > 2.5) ripples.splice(i, 1);
     const rippleWorld = ripples.map((rp) => { const [x, y] = toWorld(rp.x, rp.y); return { x, y, age: t - rp.t }; });
 
-    ctx.font = `bold ${cellH * 1.06}px ${FONT}`;
+    ctx.font = `bold ${cellH * 1.16}px ${FONT}`;
     ctx.textBaseline = "top";
     let lastStyle = "";
     const glowing = [];   // characters to re-draw with a light overlay
@@ -607,7 +636,7 @@
     const S = stage, W = S.w, H = S.h;
     ctx.save();
     const halo = ctx.createRadialGradient(W * 0.5, H * 0.43, 0, W * 0.5, H * 0.43, Math.max(W * 0.58, H * 0.55));
-    halo.addColorStop(0, "rgba(86,153,239,0.25)");
+    halo.addColorStop(0, "rgba(86,153,239,0.16)");
     halo.addColorStop(0.52, "rgba(38,92,166,0.12)");
     halo.addColorStop(1, "rgba(11,26,55,0)");
     ctx.fillStyle = halo;
