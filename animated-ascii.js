@@ -18,7 +18,7 @@
   const SCRAMBLE = "!<>-_\\/[]{}=+*^?#%@$&01";
   const FONT = "'Courier New', ui-monospace, Menlo, monospace";
   const CHAR_ASPECT = 0.6;             // monospace glyph width ÷ height
-  const CHAR_SIZE = 7.3;               // character height in px: smaller = more detail
+  const CHAR_SIZE = 6.4;               // character height in px: smaller = more detail
   const REVEAL_SECONDS = 3.4;
   const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -39,14 +39,23 @@
   let grain = null;
   let startTime = performance.now();
   let debug = false;
+  let lastFrame = -Infinity;
 
   // Mouse: raw position, a smoothed position that glides after it, and a 0..1
   // "presence" that fades in and out so the effect never pops.
   const mouse = { x: 0, y: 0, sx: 0, sy: 0, active: false, presence: 0 };
   const gaze = { x: 0, y: 0 };
   const ripples = [];
-  const dust = Array.from({ length: 90 }, () => ({
-    x: Math.random(), y: Math.random(), s: 0.2 + Math.random() * 0.8, p: Math.random() * 6.28,
+  // Snow and stars use a separate clock so the sky stays alive between memories.
+  const winterStart = performance.now();
+  const snow = Array.from({length: 168}, (_, i) => ({
+    x: Math.random(), y: Math.random(), r: 0.55 + Math.random() * 2.0,
+    speed: 0.018 + Math.random() * 0.045, phase: Math.random() * Math.PI * 2,
+    alpha: 0.25 + Math.random() * 0.55, crystal: i % 15 === 0
+  }));
+  const stars = Array.from({length: 27}, (_, i) => ({
+    x: Math.random(), y: Math.random(), r: 1.2 + Math.random() * 3,
+    phase: Math.random() * Math.PI * 2, golden: i % 3 === 0
   }));
 
   // ---------- Helpers ----------
@@ -83,12 +92,12 @@
 
     // Portrait fills the frame height and runs off the bottom edge, like a film close-up.
     const imgAspect = image.width / image.height;
-    const topSpace = H < 490 ? 46 : 99;
-    const bottomSpace = H < 490 ? 66 : 89;
+    const topSpace = H < 490 ? 48 : 97;
+    const bottomSpace = H < 490 ? 68 : 85;
     const availableH = Math.max(120, H - topSpace - bottomSpace);
     const portraitH = Math.min(availableH, (W * 0.94) / imgAspect);
-    const charSize = W < 600 ? 6.1 : CHAR_SIZE;
-    rows = clamp(Math.round(portraitH / charSize), 40, 150);   // chunky but detailed characters
+    const charSize = W < 600 ? 5.15 : CHAR_SIZE;
+    rows = clamp(Math.round(portraitH / charSize), 45, 170);   // chunky but detailed characters
     cols = Math.round((rows * imgAspect) / CHAR_ASPECT);
     cellH = portraitH / rows; cellW = cellH * CHAR_ASPECT;
     offsetX = stage.x + (stage.w - cols * cellW) / 2;
@@ -116,7 +125,8 @@
     // photo's border (flood fill), so plain white backdrops disappear too.
     const isBackdrop = (c, r) => {
       const j = (r * cols + c) * 4;
-      if (px[j + 3] < 200) return true;
+      if (px[j + 3] < 180) return true;
+      if (settings.silhouette) return false;
       const sat = Math.max(px[j], px[j + 1], px[j + 2]) - Math.min(px[j], px[j + 1], px[j + 2]);
       return lumAt(c, r) > 0.8 && sat < 30;
     };
@@ -163,7 +173,7 @@
         const base = lumAt(c, r);
         const detail = base - localMean(c, r);
         const inHand = hand && pointInPoly(c / cols, r / rows, hand);
-        const lum = clamp(base + detail * 1.6, 0, 1);
+        const lum = clamp(base + detail * 1.35, 0, 1);
 
         const cell = { c, r, R, G, B, lum };
         // Face oval distance (1 = on the edge). Hair = darker cells outside the face.
@@ -327,16 +337,20 @@
       // High contrast: shadows thin out, skin and highlights become bright solid glyphs.
       const n = clamp(((theme === "dark" ? lum : 1 - lum) - 0.04) / 0.92, 0, 1);
       // Dark hair still gets light strokes; edge characters get lighter so the outline dissolves.
-      const ink = (0.2 + 0.8 * Math.pow(n, 0.85)) * (0.45 + 0.55 * cell.fade);
+      const ink = (0.24 + 0.76 * Math.pow(n, 0.78)) * (0.50 + 0.50 * cell.fade);
       cell.ink = ink;
       cell.ch = cell.wisp || RAMP[clamp(Math.round(ink * (RAMP.length - 1)), 0, RAMP.length - 1)];
 
       // Colour: the photo's own colour, a little more saturated, at the brightness of the tone.
-      const grey = (R + G + B) / 3, sat = 1.35;
+      const grey = (R + G + B) / 3, sat = 1.15;
       let r = grey + (R - grey) * sat, g = grey + (G - grey) * sat, b = grey + (B - grey) * sat;
       const m = Math.max(r, g, b, 1);
-      const value = theme === "dark" ? 145 + ink * 110 : 110 - ink * 100;
-      r = clamp((r / m) * value, 0, 255) | 0; g = clamp((g / m) * value, 0, 255) | 0; b = clamp((b / m) * value, 0, 255) | 0;
+      const value = theme === "dark" ? 157 + Math.pow(n, 0.75) * 98 : 110 - ink * 100;
+      // Lift dark tones gently without losing the original photo colors or facial detail.
+      const lift = 0.08 + n * 0.10;
+      r = clamp(((r / m) * (1 - lift) + lift) * value, 0, 255) | 0;
+      g = clamp(((g / m) * (1 - lift) + lift) * value, 0, 255) | 0;
+      b = clamp(((b / m) * (1 - lift) + lift) * value, 0, 255) | 0;
       cell.color = `rgb(${r},${g},${b})`;
     }
     // Film grain texture, made once.
@@ -385,6 +399,8 @@
   function frame(now) {
     requestAnimationFrame(frame);
     const W = window.innerWidth, H = window.innerHeight;
+    if (now - lastFrame < (W < 600 ? 30 : 14)) return;
+    lastFrame = now;
     const t = reduceMotion ? 6 : (now - startTime) / 1000;
     const motion = calib && !calib.done ? 0 : reduceMotion ? 0 : 1;   // hold still during set-up
     const dark = theme === "dark";
@@ -394,7 +410,11 @@
     ctx.fillRect(0, 0, W, H);
     ctx.save();
     ctx.beginPath(); ctx.rect(S.x, S.y, S.w, S.h); ctx.clip();
-    ctx.fillStyle = dark ? "#050505" : "#f2f2f2";
+    const sky = ctx.createLinearGradient(0, 0, 0, H);
+    sky.addColorStop(0, "#071832");
+    sky.addColorStop(0.55, "#18375f");
+    sky.addColorStop(1, "#0a1c39");
+    ctx.fillStyle = sky;
     ctx.fillRect(S.x, S.y, S.w, S.h);
     if (!cells.length) { ctx.restore(); return; }
 
@@ -403,7 +423,7 @@
     mouse.sy += (mouse.y - mouse.sy) * 0.14;
     mouse.presence += ((mouse.active ? 1 : 0) - mouse.presence) * 0.06;
 
-    drawBackdrop(t, motion, dark);
+    drawBackdrop(reduceMotion ? 6 : (now - winterStart) / 1000, motion, dark);
 
     // Camera: starts close on the eyes and pulls back during the reveal,
     // then keeps a slow drift and gentle push-in.
@@ -449,7 +469,7 @@
     for (let i = ripples.length - 1; i >= 0; i--) if (t - ripples[i].t > 2.5) ripples.splice(i, 1);
     const rippleWorld = ripples.map((rp) => { const [x, y] = toWorld(rp.x, rp.y); return { x, y, age: t - rp.t }; });
 
-    ctx.font = `bold ${cellH * 1.1}px ${FONT}`;
+    ctx.font = `bold ${cellH * 1.06}px ${FONT}`;
     ctx.textBaseline = "top";
     let lastStyle = "";
     const glowing = [];   // characters to re-draw with a light overlay
@@ -581,39 +601,87 @@
     ctx.restore();
   }
 
-  // Faint drifting ASCII "fog" behind the portrait, brighter inside a beam of light.
+  // Midnight-blue Christmas night: a soft luminous aura, snowfall and gold stars.
+  // Larger decorative flakes avoid the portrait; only the tiny flakes can drift behind it.
   function drawBackdrop(t, motion, dark) {
-    const S = stage;
-    ctx.font = `${bg.h * 0.95}px ${FONT}`;
-    ctx.textBaseline = "top";
-    ctx.fillStyle = dark ? "rgb(200,200,200)" : "rgb(90,90,90)";
-    const tm = t * motion;
-    const fade = smooth(0, 1.5, t);
-    for (let r = 0; r < bg.rows; r++) {
-      for (let c = 0; c < bg.cols; c++) {
-        if (bg.skip[r * bg.cols + c]) continue;
-        // Layered waves = cheap smooth noise.
-        const n = Math.sin(c * 0.09 + tm * 0.35) + Math.sin(r * 0.15 - tm * 0.25 + c * 0.03) +
-                  Math.sin((c + r) * 0.05 + tm * 0.2);
-        const v = (n + 3) / 6;                                   // 0..1
-        // Diagonal beam from the top-left corner.
-        const u = c / bg.cols, w = r / bg.rows;
-        const beam = Math.exp(-Math.pow((u - 0.15 - w * 0.55) * 4.2, 2)) * (1 - w * 0.5);
-        const level = v * (0.35 + beam * 0.9);
-        if (level < 0.26) continue;
-        ctx.globalAlpha = fade * clamp((level - 0.26) * (dark ? 0.9 : 0.6), 0, 0.45);
-        ctx.fillText(BG_RAMP[clamp(Math.floor(level * BG_RAMP.length), 1, BG_RAMP.length - 1)], S.x + c * bg.w, S.y + r * bg.h);
+    const S = stage, W = S.w, H = S.h;
+    ctx.save();
+    const halo = ctx.createRadialGradient(W * 0.5, H * 0.43, 0, W * 0.5, H * 0.43, Math.max(W * 0.58, H * 0.55));
+    halo.addColorStop(0, "rgba(86,153,239,0.25)");
+    halo.addColorStop(0.52, "rgba(38,92,166,0.12)");
+    halo.addColorStop(1, "rgba(11,26,55,0)");
+    ctx.fillStyle = halo;
+    ctx.fillRect(0, 0, W, H);
+
+    const glow = ctx.createLinearGradient(0, H * 0.84, 0, H);
+    glow.addColorStop(0, "rgba(116,174,255,0)");
+    glow.addColorStop(0.8, "rgba(116,174,255,0.13)");
+    glow.addColorStop(1, "rgba(203,232,255,0.18)");
+    ctx.fillStyle = glow;
+    ctx.fillRect(0, H * 0.84, W, H * 0.16);
+
+    const occupied = (x, y) => {
+      if (!cellW || !cellH) return false;
+      const c = Math.floor((x - offsetX) / cellW), r = Math.floor((y - offsetY) / cellH);
+      return !!grid[r]?.[c];
+    };
+    // Golden four-point stars twinkle gently, with smaller white starlight.
+    for (const star of stars) {
+      const x = star.x * W, y = star.y * H;
+      if (occupied(x, y)) continue;
+      const pulse = 0.43 + 0.42 * (0.5 + 0.5 * Math.sin(t * 0.85 + star.phase));
+      const radius = star.r * (star.golden ? 1.45 : 0.65);
+      ctx.globalAlpha = pulse;
+      ctx.fillStyle = star.golden ? "#ffdc91" : "#dcebff";
+      if (star.golden) {
+        ctx.shadowColor = "#ffcf78"; ctx.shadowBlur = 8;
+        ctx.beginPath();
+        ctx.moveTo(x, y - radius * 2);
+        ctx.lineTo(x + radius * 0.35, y - radius * 0.35);
+        ctx.lineTo(x + radius * 2, y);
+        ctx.lineTo(x + radius * 0.35, y + radius * 0.35);
+        ctx.lineTo(x, y + radius * 2);
+        ctx.lineTo(x - radius * 0.35, y + radius * 0.35);
+        ctx.lineTo(x - radius * 2, y);
+        ctx.lineTo(x - radius * 0.35, y - radius * 0.35);
+        ctx.closePath(); ctx.fill();
+        ctx.shadowBlur = 0;
+      } else {
+        ctx.beginPath(); ctx.arc(x, y, radius, 0, Math.PI * 2); ctx.fill();
       }
     }
-    ctx.globalAlpha = 1;
 
-    // Floating dust motes.
-    ctx.fillStyle = dark ? "rgba(255,255,255,0.35)" : "rgba(0,0,0,0.2)";
-    for (const d of dust) {
-      const x = S.x + ((d.x + t * 0.004 * d.s) % 1) * S.w;
-      const y = S.y + ((d.y - t * 0.006 * d.s + 1) % 1) * S.h + Math.sin(t * 0.5 + d.p) * 8;
-      ctx.fillRect(x, y, d.s * 1.8, d.s * 1.8);
+    // Snowflakes flow gently down the sky with a little sideways drift.
+    const count = W < 600 ? 105 : 168;
+    for (let i = 0; i < count; i++) {
+      const flake = snow[i];
+      const x = ((flake.x + 0.025 * Math.sin(t * 0.37 + flake.phase) + 1) % 1) * W;
+      const y = ((flake.y + t * flake.speed) % 1) * H;
+      const onPortrait = occupied(x, y);
+      if (onPortrait && (flake.crystal || flake.r > 1.25)) continue;
+      const radius = flake.r * (flake.crystal ? 2 : 0.85);
+      ctx.globalAlpha = flake.alpha * (onPortrait ? 0.16 : 0.8);
+      ctx.fillStyle = "#eff7ff";
+      if (flake.crystal) {
+        ctx.save(); ctx.translate(x, y); ctx.rotate(flake.phase + t * 0.12);
+        ctx.strokeStyle = "#f0f7ff"; ctx.lineWidth = 0.7;
+        ctx.beginPath();
+        for (let arm = 0; arm < 6; arm++) {
+          const a = arm * Math.PI / 3;
+          const ax = Math.cos(a), ay = Math.sin(a);
+          ctx.moveTo(0,0); ctx.lineTo(ax * radius, ay * radius);
+          for (const side of [-1,1]) {
+            ctx.moveTo(ax * radius * 0.55, ay * radius * 0.55);
+            ctx.lineTo(ax * radius * 0.55 + Math.cos(a+side*0.78)*radius*0.32,
+                       ay * radius * 0.55 + Math.sin(a+side*0.78)*radius*0.32);
+          }
+        }
+        ctx.stroke(); ctx.restore();
+      } else {
+        ctx.beginPath(); ctx.arc(x,y,radius,0,Math.PI*2); ctx.fill();
+      }
     }
+    ctx.restore();
   }
 
   // Glow: a blurred copy of the frame added on top, so the white characters bloom
@@ -626,7 +694,7 @@
     bctx.drawImage(canvas, 0, 0, bloom.width, bloom.height);
     ctx.save();
     ctx.globalCompositeOperation = "lighter";
-    ctx.globalAlpha = 0.6;
+    ctx.globalAlpha = 0.16;
     ctx.filter = "blur(5px)";
     ctx.drawImage(bloom, 0, 0, W, H);
     ctx.restore();
@@ -637,13 +705,13 @@
     const S = stage, cx = S.x + S.w / 2, cy = S.y + S.h / 2;
     const vig = ctx.createRadialGradient(cx, cy, S.h * 0.45, cx, cy, S.w * 0.66);
     vig.addColorStop(0, "rgba(0,0,0,0)");
-    vig.addColorStop(1, dark ? "rgba(0,0,0,0.6)" : "rgba(0,0,0,0.25)");
+    vig.addColorStop(1, "rgba(0,5,20,0.12)");
     ctx.fillStyle = vig;
     ctx.fillRect(S.x, S.y, S.w, S.h);
 
     if (grain) {
       ctx.save();
-      ctx.globalAlpha = dark ? 0.05 : 0.06;
+      ctx.globalAlpha = 0.018;
       ctx.globalCompositeOperation = "overlay";
       ctx.translate(Math.random() * 160, Math.random() * 160);
       ctx.fillStyle = grain;
@@ -748,9 +816,11 @@
         const framed = document.createElement("canvas");
         framed.width = w; framed.height = h;
         const f = framed.getContext("2d");
-        f.beginPath();
-        config.outline.forEach(([x, y], i) => f[i ? "lineTo" : "moveTo"](x - left, y - top));
-        f.closePath(); f.clip();
+        if (config.outline && config.outline.length > 2) {
+          f.beginPath();
+          config.outline.forEach(([x, y], i) => f[i ? "lineTo" : "moveTo"](x - left, y - top));
+          f.closePath(); f.clip();
+        }
         f.drawImage(img, -left, -top);
         resolve({ image: framed, settings: config.settings });
       };
