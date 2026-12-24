@@ -38,6 +38,8 @@
   let mouseRadius = 180;
   let grain = null;
   let portraitMatte = null;
+  let portraitRim = null;
+  const RIM_PAD = 8;
   let startTime = performance.now();
   let debug = false;
   let lastFrame = -Infinity;
@@ -233,7 +235,7 @@
 
     // Feather: how many cells each character is from the background (or the photo's edge).
     // Characters near the edge fade out, so the portrait melts into the backdrop.
-    const FEATHER = Math.max(2, Math.round((settings.silhouette ? 16 : 60) / cellH));   // ~60px soft edge, whatever the character size
+    const FEATHER = Math.max(2, Math.round((settings.silhouette ? 10 : 60) / cellH));   // ~60px soft edge, whatever the character size
     const dist = new Float32Array(cols * rows).fill(FEATHER);
     const queue = [];
     for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
@@ -253,7 +255,7 @@
     }
     for (const k of cells) {
       const f = smooth(0, FEATHER, dist[k.r * cols + k.c]);
-      k.fade = f * (settings.silhouette ? (1 - smooth(0.81, 1, k.r / rows)) : 1);
+      k.fade = f * (settings.silhouette ? (1 - smooth(0.91, 1, k.r / rows)) : 1);
       if (k.hair) {
         const loose = f < 0.9;
         const active = hash(k.strand, 4) > 0.75 || (loose && hash(k.strand, 5) > 0.4);
@@ -272,12 +274,36 @@
     const mask = portraitMatte.getContext("2d");
     mask.drawImage(image, 0, 0, portraitMatte.width, portraitMatte.height);
     mask.globalCompositeOperation = "source-in";
-    mask.fillStyle = "#06152d";
+    mask.fillStyle = "#040e20";
     mask.fillRect(0, 0, portraitMatte.width, portraitMatte.height);
+    // Cache a thin silver contour from the alpha silhouette, with padding for
+    // cropped edges. Subtract the original shape so it never overlays the face.
+    portraitRim = document.createElement("canvas");
+    portraitRim.width = portraitMatte.width + RIM_PAD * 2;
+    portraitRim.height = portraitMatte.height + RIM_PAD * 2;
+    const rim = portraitRim.getContext("2d");
+    for (let a = 0; a < 8; a++) {
+      const angle = a * Math.PI / 4;
+      rim.drawImage(portraitMatte, RIM_PAD + Math.cos(angle) * 2.3, RIM_PAD + Math.sin(angle) * 2.3);
+    }
+    rim.globalCompositeOperation = "destination-out";
+    rim.drawImage(portraitMatte, RIM_PAD, RIM_PAD);
+    rim.globalCompositeOperation = "source-in";
+    rim.fillStyle = "#c2dcff";
+    rim.fillRect(0, 0, portraitRim.width, portraitRim.height);
+    rim.globalCompositeOperation = "destination-in";
+    const rimFade = rim.createLinearGradient(0, RIM_PAD, 0, RIM_PAD + portraitMatte.height);
+    rimFade.addColorStop(0, "#fff");
+    rimFade.addColorStop(0.88, "#fff");
+    rimFade.addColorStop(1, "rgba(255,255,255,0)");
+    rim.fillStyle = rimFade;
+    rim.fillRect(0, 0, portraitRim.width, portraitRim.height);
+    rim.globalCompositeOperation = "source-over";
+
     mask.globalCompositeOperation = "destination-in";
     const bottomFade = mask.createLinearGradient(0, 0, 0, portraitMatte.height);
     bottomFade.addColorStop(0, "rgba(0,0,0,1)");
-    bottomFade.addColorStop(0.76, "rgba(0,0,0,1)");
+    bottomFade.addColorStop(0.88, "rgba(0,0,0,1)");
     bottomFade.addColorStop(1, "rgba(0,0,0,0)");
     mask.fillStyle = bottomFade;
     mask.fillRect(0, 0, portraitMatte.width, portraitMatte.height);
@@ -357,18 +383,19 @@
       const { lum, R, G, B } = cell;
       // High contrast: shadows thin out, skin and highlights become bright solid glyphs.
       const n = clamp(((theme === "dark" ? lum : 1 - lum) - 0.04) / 0.92, 0, 1);
-      // Dark hair still gets light strokes; edge characters get lighter so the outline dissolves.
-      const ink = (0.26 + 0.74 * Math.pow(n, 0.80)) * (0.50 + 0.50 * cell.fade);
+      // Keep shadow glyphs legible instead of reducing them to barely visible dots.
+      // Maintain a large density range so the eyes and facial contours stay distinct.
+      const ink = (0.41 + 0.59 * Math.pow(n, 0.86)) * (0.78 + 0.22 * cell.fade);
       cell.ink = ink;
       cell.ch = cell.wisp || RAMP[clamp(Math.round(ink * (RAMP.length - 1)), 0, RAMP.length - 1)];
 
       // Colour: the photo's own colour, a little more saturated, at the brightness of the tone.
-      const grey = (R + G + B) / 3, sat = 1.15;
+      const grey = (R + G + B) / 3, sat = 1.00;
       let r = grey + (R - grey) * sat, g = grey + (G - grey) * sat, b = grey + (B - grey) * sat;
       const m = Math.max(r, g, b, 1);
-      const value = theme === "dark" ? 181 + Math.pow(n, 0.70) * 74 : 110 - ink * 100;
+      const value = theme === "dark" ? 205 + Math.pow(n, 0.75) * 50 : 110 - ink * 100;
       // Lift dark tones gently without losing the original photo colors or facial detail.
-      const lift = 0.08 + n * 0.10;
+      const lift = 0.28 - n * 0.10;
       r = clamp(((r / m) * (1 - lift) + lift) * value, 0, 255) | 0;
       g = clamp(((g / m) * (1 - lift) + lift) * value, 0, 255) | 0;
       b = clamp(((b / m) * (1 - lift) + lift) * value, 0, 255) | 0;
@@ -464,9 +491,23 @@
 
     if (portraitMatte) {
       ctx.save();
-      ctx.globalAlpha = 0.86 * smooth(0, 1.8, t);
-      ctx.filter = "blur(10px)";
+      // Silver rim light separates dark hair and clothing from the winter sky.
+      // It is derived from the silhouette, and does not display the original photo.
+      ctx.globalAlpha = 0.96 * smooth(0, 1.8, t);
+      ctx.shadowColor = "rgba(172,209,255,0.35)";
+      ctx.shadowBlur = 12;
+      ctx.filter = "blur(3px)";
       ctx.drawImage(portraitMatte, offsetX, offsetY, cols * cellW, rows * cellH);
+      ctx.restore();
+    }
+    if (portraitRim && portraitMatte) {
+      const sx = cols * cellW / portraitMatte.width;
+      const sy = rows * cellH / portraitMatte.height;
+      ctx.save();
+      ctx.globalAlpha = 0.40 * smooth(1, 3, t);
+      ctx.filter = "blur(0.9px)";
+      ctx.drawImage(portraitRim, offsetX - RIM_PAD * sx, offsetY - RIM_PAD * sy,
+        portraitRim.width * sx, portraitRim.height * sy);
       ctx.restore();
     }
 
@@ -498,7 +539,7 @@
     for (let i = ripples.length - 1; i >= 0; i--) if (t - ripples[i].t > 2.5) ripples.splice(i, 1);
     const rippleWorld = ripples.map((rp) => { const [x, y] = toWorld(rp.x, rp.y); return { x, y, age: t - rp.t }; });
 
-    ctx.font = `bold ${cellH * 1.16}px ${FONT}`;
+    ctx.font = `bold ${cellH * 1.20}px ${FONT}`;
     ctx.textBaseline = "top";
     let lastStyle = "";
     const glowing = [];   // characters to re-draw with a light overlay
